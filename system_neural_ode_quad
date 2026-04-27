@@ -1,0 +1,229 @@
+import torch
+import torch.nn as nn
+import numpy as np
+import matplotlib.pyplot as plt
+from torchdiffeq import odeint
+
+# Constants for the quadcopter-pendulum model
+J_x, J_y, J_z = 0.005, 0.005, 0.009  # Moments of inertia
+m = 0.84  # Mass of the system
+L_p = 0.03  # Length of the pendulum
+g = 9.81  # Gravitational acceleration
+ell = 0.3 / 2  # Half the distance between opposite rotors
+k_1 = 4.0  # Thrust coefficient
+k_2 = 0.05  # Torque coefficient
+
+# Rotation matrix R(gamma, beta, alpha)
+def rotation_matrix(gamma, beta, alpha):
+    R_x = torch.tensor([[1, 0, 0],
+                        [0, torch.cos(gamma), -torch.sin(gamma)],
+                        [0, torch.sin(gamma), torch.cos(gamma)]])
+    
+    R_y = torch.tensor([[torch.cos(beta), 0, torch.sin(beta)],
+                        [0, 1, 0],
+                        [-torch.sin(beta), 0, torch.cos(beta)]])
+    
+    R_z = torch.tensor([[torch.cos(alpha), -torch.sin(alpha), 0],
+                        [torch.sin(alpha), torch.cos(alpha), 0],
+                        [0, 0, 1]])
+    
+    return torch.matmul(R_z, torch.matmul(R_y, R_x))
+
+# # Dynamics of the quadcopter-pendulum system
+# def quadcopter_pendulum_dynamics(t, state, control):
+#     # Unpacking the state vector
+#     gamma, alpha, beta, phi_p, theta_p, dgamma, dbeta, dalpha, dphi_p, dtheta_p =state[...,0],state[...,1],state[...,2],state[...,3],state[...,4],state[...,5],state[...,6],state[...,7],state[...,8],state[...,9]# state[..., :10]
+
+#     # Determining the index of control based on time
+#     t_idx = (t / 0.1).long()  # Assuming a time step of 0.1
+#     F, tau_gamma, tau_beta, tau_alpha =control[t_idx][0],control[t_idx][1],control[t_idx][2],control[t_idx][3]# control[t_idx, :4]
+
+#     # Calculate rotation matrix
+#     R = rotation_matrix(gamma, beta, alpha)
+
+#     # Inverse of J
+#     J_inv = torch.diag(torch.tensor([1/J_x, 1/J_y, 1/J_z]))
+
+#     # Dynamics equations
+#     d2_gamma, d2_beta, d2_alpha = torch.matmul(R, torch.matmul(J_inv, torch.tensor([tau_gamma, tau_beta, tau_alpha])))
+
+#     # k_x, k_y, k_z
+#     k_x = torch.cos(alpha) * torch.sin(beta) * torch.cos(gamma) + torch.sin(alpha) * torch.sin(gamma)
+#     k_y = torch.sin(alpha) * torch.sin(beta) * torch.cos(gamma) - torch.cos(alpha) * torch.sin(gamma)
+#     k_z = torch.cos(beta) * torch.cos(gamma)
+
+#     # Pendulum dynamics
+#     d2_phi_p = (3 / (2 * m * L_p * torch.cos(theta_p))) * (k_y * torch.cos(phi_p) + k_z * torch.sin(phi_p)) * (F + m * g)
+#     d2_theta_p = (3 / (2 * m * L_p)) * (-k_x * torch.cos(theta_p) - k_y * torch.sin(phi_p) * torch.sin(theta_p) + k_z * torch.cos(phi_p) * torch.sin(theta_p)) * (F + m * g) \
+#                 + 2 * dtheta_p * dphi_p * torch.tan(theta_p) \
+#                 - dphi_p**2 * torch.sin(theta_p) * torch.cos(theta_p)
+#     dgamma = dgamma.unsqueeze(-1) if dgamma.dim() == 1 else dgamma
+#     dbeta = dbeta.unsqueeze(-1) if dbeta.dim() == 1 else dbeta
+#     dalpha = dalpha.unsqueeze(-1) if dalpha.dim() == 1 else dalpha
+
+#     dphi_p = dphi_p.unsqueeze(-1) if dphi_p.dim() == 1 else dphi_p
+#     dtheta_p = dtheta_p.unsqueeze(-1) if dtheta_p.dim() == 1 else dtheta_p
+#     d2_gamma = d2_gamma.unsqueeze(-1) if d2_gamma.dim() == 1 else d2_gamma
+#     d2_beta = d2_beta.unsqueeze(-1) if d2_beta.dim() == 1 else d2_beta
+
+#     d2_alpha = d2_alpha.unsqueeze(-1) if d2_alpha.dim() == 1 else d2_alpha
+
+#     d2_phi_p = d2_phi_p.unsqueeze(-1) if d2_phi_p.dim() == 1 else d2_phi_p
+#     d2_theta_p = d2_theta_p.unsqueeze(-1) if d2_theta_p.dim() == 1 else d2_theta_p
+
+
+
+#     return torch.cat([dgamma, dalpha, dbeta, dphi_p, dtheta_p, d2_gamma, d2_beta, d2_alpha, d2_phi_p, d2_theta_p],dim=-1)
+#     # Concatenating and returning the derivatives
+#     # return torch.cat([dgamma.unsqueeze(-1), dbeta.unsqueeze(-1), dalpha.unsqueeze(-1), 
+#     #                   dphi_p.unsqueeze(-1), dtheta_p.unsqueeze(-1), 
+#     #                   d2_gamma.unsqueeze(-1), d2_beta.unsqueeze(-1), d2_alpha.unsqueeze(-1), 
+#     #                   d2_phi_p.unsqueeze(-1), d2_theta_p.unsqueeze(-1)], dim=-1)
+
+def quadcopter_pendulum_dynamics(t, state, control):
+    # # Unpacking the state vector
+    # gamma, alpha, beta, phi_p, theta_p, dgamma, dbeta, dalpha, dphi_p, dtheta_p = state[..., :10].T
+
+    # # Determining the index of control based on time
+    # t_idx = (t / 0.1).long()  # Assuming a time step of 0.1
+    # F, tau_gamma, tau_beta, tau_alpha = control[t_idx, :4].T
+    state = state if state.dim() == 2 else state.unsqueeze(0)
+
+    # Unpacking the state vector
+    gamma, alpha, beta, phi_p, theta_p, dgamma, dbeta, dalpha, dphi_p, dtheta_p = state.T
+
+    # Determining the index of control based on time
+    t_idx = (t / 0.1).long()  # Assuming a time step of 0.1
+    control_at_t = control[t_idx, :4]
+
+    # Unpacking control inputs
+    F = control_at_t[0].unsqueeze(-1)
+    tau_gamma = control_at_t[1].unsqueeze(-1)
+    tau_beta = control_at_t[2].unsqueeze(-1)
+    tau_alpha = control_at_t[3].unsqueeze(-1)
+    # Calculate rotation matrix
+    R = rotation_matrix(gamma, beta, alpha)
+
+    # Inverse of J
+    J_inv = torch.diag(torch.tensor([1/J_x, 1/J_y, 1/J_z]))
+
+    # Dynamics equations
+    d2_gamma, d2_beta, d2_alpha = torch.matmul(R, torch.matmul(J_inv, torch.tensor([tau_gamma, tau_beta, tau_alpha]))).unbind()
+
+    # k_x, k_y, k_z
+    k_x = torch.cos(alpha) * torch.sin(beta) * torch.cos(gamma) + torch.sin(alpha) * torch.sin(gamma)
+    k_y = torch.sin(alpha) * torch.sin(beta) * torch.cos(gamma) - torch.cos(alpha) * torch.sin(gamma)
+    k_z = torch.cos(beta) * torch.cos(gamma)
+
+    # Pendulum dynamics
+    d2_phi_p = (3 / (2 * m * L_p * torch.cos(theta_p))) * (k_y * torch.cos(phi_p) + k_z * torch.sin(phi_p)) * (F + m * g)
+    d2_theta_p = (3 / (2 * m * L_p)) * (-k_x * torch.cos(theta_p) - k_y * torch.sin(phi_p) * torch.sin(theta_p) + k_z * torch.cos(phi_p) * torch.sin(theta_p)) * (F + m * g) \
+                + 2 * dtheta_p * dphi_p * torch.tan(theta_p) \
+                - dphi_p**2 * torch.sin(theta_p) * torch.cos(theta_p)
+# Ensure all tensors are at least 1D before concatenating
+    tensors_to_concat = [dgamma, dbeta, dalpha, dphi_p, dtheta_p, d2_gamma, d2_beta, d2_alpha, d2_phi_p, d2_theta_p]
+    tensors_to_concat = [tensor.unsqueeze(-1) if tensor.dim() == 0 else tensor for tensor in tensors_to_concat]
+    # Concatenating and returning the derivatives
+    return torch.cat(tensors_to_concat, dim=-1)
+
+
+
+
+
+# 2. Implement the Neural ODE
+class BicycleODEFunc(nn.Module):
+    def __init__(self):
+        super(BicycleODEFunc, self).__init__()
+        self.net = nn.Sequential(
+            nn.Linear(5, 256),
+            nn.ReLU(),
+            nn.Linear(256, 256),
+            nn.ReLU(),
+            nn.Linear(256, 256),
+            nn.ReLU(),
+            nn.Linear(256, 3)
+        )
+
+    def forward(self, t, state_control):
+        return self.net(state_control)
+
+# Neural ODE for the Quadcopter-Pendulum system
+class QuadcopterPendulumODEFunc(nn.Module):
+    def __init__(self):
+        super(QuadcopterPendulumODEFunc, self).__init__()
+        self.net = nn.Sequential(
+            nn.Linear(14, 256),  # 10D state + 4D control
+            nn.ReLU(),
+            nn.Linear(256, 256),
+            nn.ReLU(),
+            nn.Linear(256, 256),
+            nn.ReLU(),
+            nn.Linear(256, 10)  # Output 10D state derivatives
+        )
+
+    def forward(self, t, state_control):
+        return self.net(state_control)
+    
+
+
+
+# 3. Train the Neural ODE
+def train_neural_ode():
+    model = QuadcopterPendulumODEFunc()
+    optimizer = torch.optim.Adam(model.parameters(), lr=0.001)
+    criterion = nn.MSELoss()
+    num_time_steps = 50
+    t = torch.linspace(0, 5, num_time_steps)
+    control_dim = 4
+    # control = torch.rand((num_time_steps, control_dim))
+    # t = torch.linspace(0, 10, 100)
+    # init_state = torch.tensor([[0.0, 0.0, 1.0]])
+    # control = torch.tensor([[0.1, 0.2] for _ in range(100)])  # example control inputs
+    num_samples=20
+    inits=2*torch.rand((num_samples, 10))
+
+    for epoch in range(10):
+        loss=0.0
+        for i in range(num_samples):
+            init_state=inits[i].unsqueeze(0)
+            control = torch.rand((num_time_steps, control_dim))
+
+            # print(init_state)
+            pred_trajectory = odeint(lambda t, y: model(t, torch.cat([y, control[(t / 0.1).long()].unsqueeze(0)], dim=1)), init_state, t, method='euler', options={'step_size': 0.1})
+            true_trajectory = odeint(lambda t, y: quadcopter_pendulum_dynamics(t, y, control), init_state, t, method='euler', options={'step_size': 0.1})
+            print(true_trajectory)
+            loss+=torch.mean((true_trajectory - pred_trajectory) ** 2)
+        # loss = loss+criterion(pred_trajectory, true_trajectory)
+        
+        optimizer.zero_grad()
+        loss.backward()
+        optimizer.step()
+        if epoch % 10 == 0:
+            print(f"Epoch {epoch}, Loss: {loss.item()}")
+
+    return model, inits, control
+
+model, inits, control = train_neural_ode()
+
+
+# 4. Plot the results
+num_time_steps = 100
+t = torch.linspace(0, 10, num_time_steps)
+control_dim = 4
+control = torch.rand((num_time_steps, control_dim))
+init_states=torch.rand((1, 12))
+init_state=init_states[0].unsqueeze(0)
+true_trajectory = odeint(lambda t, y: quadcopter_pendulum_dynamics(t, y, control), init_state, t, method='euler', options={'step_size': 0.1})
+pred_trajectory = odeint(lambda t, y: model(t, torch.cat([y, control[(t / 0.1).long()].unsqueeze(0)], dim=1)), init_state, t, method='euler', options={'step_size': 0.1})
+
+
+plt.figure(figsize=(10, 6))
+plt.plot(true_trajectory[:, 0, 0].detach().numpy(), true_trajectory[:, 0, 1].detach().numpy(), label='True Dynamics')
+plt.plot(pred_trajectory[:, 0, 0].detach().numpy(), pred_trajectory[:, 0, 1].detach().numpy(), '--', label='Neural ODE')
+plt.legend()
+plt.xlabel('X')
+plt.ylabel('Y')
+plt.title('Bicycle Model vs Neural ODE')
+plt.show()
+
+# torch.save(model,"model/system_model_neural_ode.pth")
